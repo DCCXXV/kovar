@@ -1,43 +1,21 @@
-let world_size = 12
-let world_volume = world_size * world_size * world_size
-let voxel_size = 0.25
-let voxels = Array.make (world_size * world_size * world_size) false
-let get x y z = voxels.((x * world_size * world_size) + (y * world_size) + z)
-let set x y z v = voxels.((x * world_size * world_size) + (y * world_size) + z) <- v;;
+module World = Kovar.World
+module Camera = Kovar.Camera
+module Render = Kovar.Render
+open Kovar.Utils
 
-Array.fill voxels 0 world_volume true;;
+let world_size = World.size
+let voxel_size = World.voxel_size
+let get = World.get
+let set = World.set;;
 
-let ( !& ) = Ctypes.addr
-let v3x = Raylib.Vector3.x
-let v3y = Raylib.Vector3.y
-let v3z = Raylib.Vector3.z
-
-let set_model_color
-      ?(mat_index = 0)
-      ?(map_index = Raylib.MaterialMapIndex.Albedo)
-      model
-      color
-  =
-  let materials = Raylib.Model.materials model in
-  let mat = Ctypes.CArray.get materials mat_index in
-  let maps = Raylib.Material.maps mat in
-  let map = Ctypes.CArray.get maps (Raylib.MaterialMapIndex.to_int map_index) in
-  Raylib.MaterialMap.set_color map color
-;;
+World.fill true;;
 
 let () =
   let screen_w = 800 in
   let screen_h = 450 in
   Raylib.init_window screen_w screen_h "kovar";
   Raylib.disable_cursor ();
-  let camera =
-    Raylib.Camera3D.create
-      (Raylib.Vector3.create (-2.) 0. (-2.)) (* pos *)
-      (Raylib.Vector3.create 0. 0. 0.) (* targ *)
-      (Raylib.Vector3.create 0. 1. 0.) (* up *)
-      85. (* fovy *)
-      Raylib.CameraProjection.Perspective (* proj *)
-  in
+  let camera = Camera.create () in
   let cube_mesh = Raylib.gen_mesh_cube voxel_size voxel_size voxel_size in
   let cube_model = Raylib.load_model_from_mesh cube_mesh in
   let cursor_enabled = ref false in
@@ -49,8 +27,7 @@ let () =
   Raylib.set_exit_key Raylib.Key.Q;
   (* main game loop *)
   while not (Raylib.window_should_close ()) do
-    if not !cursor_enabled
-    then Raylib.update_camera !&camera Raylib.CameraMode.First_person;
+    if not !cursor_enabled then Camera.update camera;
     if Raylib.is_key_pressed Raylib.Key.Escape
     then (
       cursor_enabled := not !cursor_enabled;
@@ -152,20 +129,26 @@ let () =
                 (float z *. voxel_size)
             in
             Raylib.draw_model cube_model position 1. Raylib.Color.black;
-            Raylib.draw_cube_wires position voxel_size voxel_size voxel_size Raylib.Color.white)
+            Render.draw_voxel_wires x y z Raylib.Color.white)
         done
       done
     done;
     if !beam_timer > 0.
     then (
-      Raylib.draw_line_3d !beam_start !beam_end Raylib.Color.red;
+      Raylib.draw_cylinder_ex !beam_start !beam_end 0.01 0.01 4 Raylib.Color.red;
       beam_timer := !beam_timer -. Raylib.get_frame_time ());
     Raylib.end_mode_3d ();
+    Raylib.draw_text
+      (Printf.sprintf "%d" (Raylib.get_fps ()))
+      20
+      20
+      30
+      Raylib.Color.green;
     Raylib.draw_circle
       (Raylib.get_screen_width () / 2)
       (Raylib.get_screen_height () / 2)
-      2.
-      Raylib.Color.green;
+      3.
+      Raylib.Color.red;
     Raylib.end_drawing ()
   done;
   Raylib.close_window ()

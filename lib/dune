@@ -1,2 +1,3 @@
 (library
- (name kovar))
+ (name kovar)
+ (libraries raylib))
