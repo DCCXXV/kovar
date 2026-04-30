@@ -1,6 +1,6 @@
 let eye_offset = 6.5
 let player_height = 7.0
-let player_half_width = 0.4
+let player_half_width = 1.4
 let max_speed = 14.0
 let accel_ground = 90.0
 let accel_air = 20.0
@@ -11,6 +11,7 @@ let jump_vel = 11.0
 let mouse_sens = 0.003
 let max_pitch = (Float.pi /. 2.) -. 0.01
 let skin = 0.001
+let push_speed = 18.0
 
 type t =
   { mutable cam : Raylib.Camera3D.t
@@ -62,7 +63,18 @@ let player_bounds px py pz =
   , pz +. player_half_width )
 ;;
 
-let voxel_solid x y z = World.in_bounds x y z && World.get x y z
+let voxel_solid x y z = World.in_bounds x y z && World.is_solid x y z
+let neighbor_offsets = [| 1, 0, 0; -1, 0, 0; 0, 1, 0; 0, -1, 0; 0, 0, 1; 0, 0, -1 |]
+
+let push_has_flip_neighbor vx vy vz =
+  Array.exists
+    (fun (dx, dy, dz) ->
+       let nx = vx + dx
+       and ny = vy + dy
+       and nz = vz + dz in
+       World.in_bounds nx ny nz && World.get nx ny nz = World.Flip)
+    neighbor_offsets
+;;
 
 (* call f on every solid voxel whose 1x1x1 cell overlaps the given player box
    each voxel sits centered on its integer coords so it spans [vx - 0.5, vx + 0.5] *)
@@ -91,8 +103,24 @@ let resolve_axis t axis dpos =
   in
   let resolved = ref (nx, ny, nz) in
   let collided = ref false in
+  let push_hit = ref false in
+  let pull_hit = ref false in
+  let s = if dpos > 0. then 1 else -1 in
   iter_overlapping (player_bounds nx ny nz) (fun vx vy vz ->
     collided := true;
+    (match World.get vx vy vz with
+     | World.Push ->
+       if push_has_flip_neighbor vx vy vz then pull_hit := true else push_hit := true
+     | World.Flip ->
+       let bx, by, bz =
+         match axis with
+         | `X -> vx + s, vy, vz
+         | `Y -> vx, vy + s, vz
+         | `Z -> vx, vy, vz + s
+       in
+       if World.in_bounds bx by bz && World.get bx by bz = World.Push
+       then pull_hit := true
+     | _ -> ());
     let rx, ry, rz = !resolved in
     match axis with
     | `X ->
@@ -121,14 +149,34 @@ let resolve_axis t axis dpos =
   if !collided
   then (
     let v = t.vel in
-    let zero_axis vx vy vz =
-      match axis with
-      | `X -> Raylib.Vector3.create 0. vy vz
-      | `Y -> Raylib.Vector3.create vx 0. vz
-      | `Z -> Raylib.Vector3.create vx vy 0.
-    in
-    t.vel <- zero_axis (Raylib.Vector3.x v) (Raylib.Vector3.y v) (Raylib.Vector3.z v);
-    if axis = `Y && dpos < 0. then t.on_ground <- true)
+    let vx = Raylib.Vector3.x v in
+    let vy = Raylib.Vector3.y v in
+    let vz = Raylib.Vector3.z v in
+    if !pull_hit
+    then (
+      (* push with flip attachment on the touched face: pull toward the push *)
+      let launch = float s *. push_speed in
+      t.vel
+      <- (match axis with
+          | `X -> Raylib.Vector3.create launch vy vz
+          | `Y -> Raylib.Vector3.create vx launch vz
+          | `Z -> Raylib.Vector3.create vx vy launch))
+    else if !push_hit
+    then (
+      (* launch along the outward face normal of the touched face *)
+      let launch = float (-s) *. push_speed in
+      t.vel
+      <- (match axis with
+          | `X -> Raylib.Vector3.create launch vy vz
+          | `Y -> Raylib.Vector3.create vx launch vz
+          | `Z -> Raylib.Vector3.create vx vy launch))
+    else (
+      t.vel
+      <- (match axis with
+          | `X -> Raylib.Vector3.create 0. vy vz
+          | `Y -> Raylib.Vector3.create vx 0. vz
+          | `Z -> Raylib.Vector3.create vx vy 0.);
+      if axis = `Y && dpos < 0. then t.on_ground <- true))
 ;;
 
 let update t =
