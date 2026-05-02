@@ -3,8 +3,13 @@ type block =
   | Wall
   | Push
   | Flip
+  | Respawn
+  | Death
+  | Barrier
+  | End
+  | Solid
 
-let size = 36
+let size = 128
 let volume = size * size * size
 let voxels = Array.make volume Empty
 let idx x y z = (x * size * size) + (y * size) + z

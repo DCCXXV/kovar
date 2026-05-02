@@ -5,13 +5,18 @@ let max_speed = 14.0
 let accel_ground = 90.0
 let accel_air = 20.0
 let friction = 12.0
-let air_friction = 4.0
+let air_friction = 3.0
 let gravity = 30.0
-let jump_vel = 11.0
+let jump_vel = 14.0
 let mouse_sens = 0.003
 let max_pitch = (Float.pi /. 2.) -. 0.01
 let skin = 0.001
 let push_speed = 18.0
+let step_height = 1.0
+
+type event =
+  | Nothing
+  | Won
 
 type t =
   { mutable cam : Raylib.Camera3D.t
@@ -19,6 +24,10 @@ type t =
   ; mutable yaw : float
   ; mutable pitch : float
   ; mutable on_ground : bool
+  ; mutable smooth_y : float
+  ; mutable respawn_pos : Raylib.Vector3.t
+  ; mutable touch_death : bool
+  ; mutable touch_end : bool
   }
 
 let create () =
@@ -41,10 +50,34 @@ let create () =
   ; yaw = atan2 dz dx
   ; pitch = 0.
   ; on_ground = false
+  ; smooth_y = y
+  ; respawn_pos = pos
+  ; touch_death = false
+  ; touch_end = false
   }
 ;;
 
 let raylib_camera t = t.cam
+
+let render_camera t =
+  let pos = Raylib.Camera3D.position t.cam in
+  let tgt = Raylib.Camera3D.target t.cam in
+  let dy = t.smooth_y -. Raylib.Vector3.y pos in
+  Raylib.Camera3D.create
+    (Raylib.Vector3.create (Raylib.Vector3.x pos) t.smooth_y (Raylib.Vector3.z pos))
+    (Raylib.Vector3.create
+       (Raylib.Vector3.x tgt)
+       (Raylib.Vector3.y tgt +. dy)
+       (Raylib.Vector3.z tgt))
+    (Raylib.Camera3D.up t.cam)
+    (Raylib.Camera3D.fovy t.cam)
+    (Raylib.Camera3D.projection t.cam)
+;;
+
+let free_update t =
+  Raylib.update_camera (Ctypes.addr t.cam) Raylib.CameraMode.Free;
+  t.smooth_y <- Raylib.Vector3.y (Raylib.Camera3D.position t.cam)
+;;
 
 let dot_xz a b =
   (Raylib.Vector3.x a *. Raylib.Vector3.x b) +. (Raylib.Vector3.z a *. Raylib.Vector3.z b)
@@ -90,6 +123,22 @@ let iter_overlapping (xmin, xmax, ymin, ymax, zmin, zmax) f =
   done
 ;;
 
+let player_fits px py pz =
+  let found = ref false in
+  iter_overlapping (player_bounds px py pz) (fun _ _ _ -> found := true);
+  not !found
+;;
+
+let set_cam_pos t px py pz =
+  t.cam
+  <- Raylib.Camera3D.create
+       (Raylib.Vector3.create px py pz)
+       (Raylib.Camera3D.target t.cam)
+       (Raylib.Camera3D.up t.cam)
+       (Raylib.Camera3D.fovy t.cam)
+       (Raylib.Camera3D.projection t.cam)
+;;
+
 let resolve_axis t axis dpos =
   let pos = Raylib.Camera3D.position t.cam in
   let px = Raylib.Vector3.x pos in
@@ -120,6 +169,8 @@ let resolve_axis t axis dpos =
        in
        if World.in_bounds bx by bz && World.get bx by bz = World.Push
        then pull_hit := true
+     | World.Death -> t.touch_death <- true
+     | World.End -> t.touch_end <- true
      | _ -> ());
     let rx, ry, rz = !resolved in
     match axis with
@@ -180,6 +231,8 @@ let resolve_axis t axis dpos =
 ;;
 
 let update t =
+  t.touch_death <- false;
+  t.touch_end <- false;
   let dt = Raylib.get_frame_time () in
   (* mouse turns the view *)
   let m = Raylib.get_mouse_delta () in
@@ -244,10 +297,51 @@ let update t =
        (Raylib.Vector3.y t.vel -. (gravity *. dt))
        (Raylib.Vector3.z t.vel);
   (* per-axis movement + collision *)
+  let was_on_ground = t.on_ground in
   t.on_ground <- false;
-  resolve_axis t `X (Raylib.Vector3.x t.vel *. dt);
-  resolve_axis t `Y (Raylib.Vector3.y t.vel *. dt);
-  resolve_axis t `Z (Raylib.Vector3.z t.vel *. dt);
+  let dx = Raylib.Vector3.x t.vel *. dt in
+  let dy = Raylib.Vector3.y t.vel *. dt in
+  let dz = Raylib.Vector3.z t.vel *. dt in
+  let pos = Raylib.Camera3D.position t.cam in
+  let bx = Raylib.Vector3.x pos
+  and by = Raylib.Vector3.y pos
+  and bz = Raylib.Vector3.z pos in
+  let saved_vx = Raylib.Vector3.x t.vel in
+  resolve_axis t `X dx;
+  if was_on_ground && abs_float dx > 0.0001
+  then (
+    let ax = Raylib.Vector3.x (Raylib.Camera3D.position t.cam) in
+    if abs_float (ax -. bx) < abs_float dx *. 0.5
+    then (
+      let sy = by +. step_height in
+      if player_fits bx sy bz && player_fits (bx +. dx) sy bz
+      then (
+        set_cam_pos t bx sy bz;
+        t.vel
+        <- Raylib.Vector3.create
+             saved_vx
+             (Raylib.Vector3.y t.vel)
+             (Raylib.Vector3.z t.vel);
+        resolve_axis t `X dx)));
+  let cx = Raylib.Vector3.x (Raylib.Camera3D.position t.cam) in
+  let saved_vz = Raylib.Vector3.z t.vel in
+  resolve_axis t `Z dz;
+  if was_on_ground && abs_float dz > 0.0001
+  then (
+    let az = Raylib.Vector3.z (Raylib.Camera3D.position t.cam) in
+    if abs_float (az -. bz) < abs_float dz *. 0.5
+    then (
+      let sy = by +. step_height in
+      if player_fits cx sy bz && player_fits cx sy (bz +. dz)
+      then (
+        set_cam_pos t cx sy bz;
+        t.vel
+        <- Raylib.Vector3.create
+             (Raylib.Vector3.x t.vel)
+             (Raylib.Vector3.y t.vel)
+             saved_vz;
+        resolve_axis t `Z dz)));
+  resolve_axis t `Y dy;
   (* update look target *)
   let pos = Raylib.Camera3D.position t.cam in
   let target = Raylib.Vector3.add pos forward in
@@ -257,5 +351,42 @@ let update t =
        target
        (Raylib.Camera3D.up t.cam)
        (Raylib.Camera3D.fovy t.cam)
-       (Raylib.Camera3D.projection t.cam)
+       (Raylib.Camera3D.projection t.cam);
+  (* snap if falling or launched upward fast (jump/push), lerp for steps *)
+  let actual_y = Raylib.Vector3.y pos in
+  if actual_y < t.smooth_y || Raylib.Vector3.y t.vel > 2.0
+  then t.smooth_y <- actual_y
+  else t.smooth_y <- t.smooth_y +. ((actual_y -. t.smooth_y) *. Float.min 1. (12. *. dt));
+  (* update respawn point when standing on a respawn block *)
+  if t.on_ground
+  then (
+    let feet = actual_y -. eye_offset in
+    let vy = int_of_float (Float.floor feet) in
+    let vxl =
+      int_of_float (Float.floor (Raylib.Vector3.x pos -. player_half_width +. 0.5))
+    in
+    let vxh =
+      int_of_float (Float.ceil (Raylib.Vector3.x pos +. player_half_width -. 0.5))
+    in
+    let vzl =
+      int_of_float (Float.floor (Raylib.Vector3.z pos -. player_half_width +. 0.5))
+    in
+    let vzh =
+      int_of_float (Float.ceil (Raylib.Vector3.z pos +. player_half_width -. 0.5))
+    in
+    for vx = vxl to vxh do
+      for vz = vzl to vzh do
+        if World.in_bounds vx vy vz && World.get vx vy vz = World.Respawn
+        then t.respawn_pos <- pos
+      done
+    done);
+  (* death -> teleport to last respawn point *)
+  if t.touch_death
+  then (
+    let rp = t.respawn_pos in
+    set_cam_pos t (Raylib.Vector3.x rp) (Raylib.Vector3.y rp) (Raylib.Vector3.z rp);
+    t.smooth_y <- Raylib.Vector3.y rp;
+    t.vel <- Raylib.Vector3.create 0. 0. 0.;
+    t.on_ground <- false);
+  if t.touch_end then Won else Nothing
 ;;
